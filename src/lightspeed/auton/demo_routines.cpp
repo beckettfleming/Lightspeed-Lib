@@ -77,7 +77,7 @@ Routine makeScoreOneClose()
     return Routine
     {
         .name = "Score One Close",
-        .validStartLocationIndices = {},
+        .validStartLocationIndices = {}
         .previewPoints = {{}, {}},
         .run = runScoreOneClose,
     };

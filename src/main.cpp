@@ -45,6 +45,7 @@
 #include "pros/adi.hpp"
 #include "pros/misc.hpp"
 #include "pros/rtos.hpp"
+#include "pros/screen.hpp"
 
 namespace {
 
@@ -152,10 +153,11 @@ void runSelectorMotionTest(lightspeed::auton::AutonomousContext& ctx) {
 }
 
 void runCloseAlliance(lightspeed::auton::AutonomousContext& ctx) {
+	ctx.driveStraightDistance.run(8.0);
 	ctx.turnToHeading.run(180.0);
-	ctx.driveStraightDistance.run(2.0);
-	ctx.driveStraightDistance.run(-1.5);
-	ctx.driveStraightDistance.run(2.0);
+	ctx.driveStraightDistance.run(8.0);
+	ctx.driveStraightDistance.run(-8.0);
+	ctx.driveStraightDistance.run(8.0);
 
 	const lightspeed::odom::Pose pose = ctx.odometry.getPose();
 	const double targetX = 18.0;
@@ -245,6 +247,7 @@ void initialize() {
 
 	gRoutineRegistry.registerRoutine(auton::demo::makeDemoStraightAndTurnRoutine());
 	gRoutineRegistry.registerRoutine(auton::demo::makeDemoPursuitPathRoutine());
+	gRoutineRegistry.registerRoutine(auton::demo::makeScoreOneClose());
 	gRoutineRegistry.registerRoutine(auton::Routine{
 	    .name = "Test: Selector + Motion",
 	    .validStartLocationIndices = {},
@@ -340,8 +343,30 @@ void opcontrol() {
 
 	double previousAccelLimit = driver::kDriveAccelLimitConfig.defaultMaxRpmPerSecond;
 	std::uint32_t previousStatusTime = pros::millis();
+	std::uint32_t startTime = pros::millis();
 
 	while (true) {
+
+		//Automatic Time-call Implementation
+		std::uint32_t elapsed = (pros::millis() - startTime) / 1000;
+		int remainingTime = 105 - elapsed;
+
+		if (remainingTime % 30 == 0)
+		{
+			master.rumble(".");
+		}
+		else if (remainingTime <= 20 && remainingTime % 5 == 0)
+		{
+			master.rumble("-");
+		}
+		else if (remainingTime == 0)
+		{
+			master.rumble("-.-");
+		}
+		
+		pros::screen::print(pros::E_TEXT_MEDIUM, 6, "Time Left: %d:%02d ", (remainingTime / 60), (remainingTime % 60));
+
+		//Real Stuff
 		if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_Y)) {
 			gClawPneumaticExtended = !gClawPneumaticExtended;
 			gClawPneumatic->set_value(gClawPneumaticExtended);
