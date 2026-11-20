@@ -55,9 +55,23 @@ public:
     // control task picks up the latest value each cycle.
     void setTargetVelocity(double leftRpm, double rightRpm);
 
+    [[nodiscard]] double getLeftTargetVelocityRpm() const;
+    [[nodiscard]] double getRightTargetVelocityRpm() const;
+    [[nodiscard]] double getLeftMotorVelocityRpm() const;
+    [[nodiscard]] double getRightMotorVelocityRpm() const;
+    [[nodiscard]] hal::HealthStatus getLeftMotorHealth() const;
+    [[nodiscard]] hal::HealthStatus getRightMotorHealth() const;
+    [[nodiscard]] std::uint8_t getLeftConnectedMotorCount() const;
+    [[nodiscard]] std::uint8_t getRightConnectedMotorCount() const;
+    [[nodiscard]] std::uint8_t getLeftMotorCount() const;
+    [[nodiscard]] std::uint8_t getRightMotorCount() const;
+
     // Requests zero voltage until the next velocity target. This is
     // non-blocking; the control task applies it on its next cycle.
     void coast();
+
+    // Caps the controller's voltage output without changing its velocity target.
+    void setMaxOutputVoltageMillivolts(std::int32_t millivolts);
 
 private:
     void controlLoop();
@@ -78,6 +92,7 @@ private:
     std::atomic<double> leftTargetRpm_{0.0};
     std::atomic<double> rightTargetRpm_{0.0};
     std::atomic<bool> coastRequested_{false};
+    std::atomic<std::int32_t> maxOutputVoltageMillivolts_{12000};
 
     // Must be declared last: its initializer starts the control task, which
     // reads every other member above and must see them fully constructed.

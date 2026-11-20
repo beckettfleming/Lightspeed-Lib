@@ -28,8 +28,52 @@ void DrivetrainVelocityController::setTargetVelocity(double leftRpm, double righ
     coastRequested_.store(false);
 }
 
+double DrivetrainVelocityController::getLeftTargetVelocityRpm() const {
+    return leftTargetRpm_.load();
+}
+
+double DrivetrainVelocityController::getRightTargetVelocityRpm() const {
+    return rightTargetRpm_.load();
+}
+
+double DrivetrainVelocityController::getLeftMotorVelocityRpm() const {
+    return left_.getVelocityRpm();
+}
+
+double DrivetrainVelocityController::getRightMotorVelocityRpm() const {
+    return right_.getVelocityRpm();
+}
+
+hal::HealthStatus DrivetrainVelocityController::getLeftMotorHealth() const {
+    return left_.getHealth();
+}
+
+hal::HealthStatus DrivetrainVelocityController::getRightMotorHealth() const {
+    return right_.getHealth();
+}
+
+std::uint8_t DrivetrainVelocityController::getLeftConnectedMotorCount() const {
+    return left_.getConnectedMotorCount();
+}
+
+std::uint8_t DrivetrainVelocityController::getRightConnectedMotorCount() const {
+    return right_.getConnectedMotorCount();
+}
+
+std::uint8_t DrivetrainVelocityController::getLeftMotorCount() const {
+    return left_.getMotorCount();
+}
+
+std::uint8_t DrivetrainVelocityController::getRightMotorCount() const {
+    return right_.getMotorCount();
+}
+
 void DrivetrainVelocityController::coast() {
     coastRequested_.store(true);
+}
+
+void DrivetrainVelocityController::setMaxOutputVoltageMillivolts(std::int32_t millivolts) {
+    maxOutputVoltageMillivolts_.store(std::clamp(millivolts, std::int32_t{0}, std::int32_t{12000}));
 }
 
 void DrivetrainVelocityController::controlLoop() {
@@ -116,7 +160,8 @@ void DrivetrainVelocityController::updateSide(hal::MotorGroup& motors, PIDFContr
         (batteryReadValid && !batteryLow) ? (config_.nominalBatteryMillivolts / batteryMv) : 1.0;
     const double compensatedMv = slewedOutputMv * compensationRatio;
 
-    const double clampedMv = std::clamp(compensatedMv, -12000.0, 12000.0);
+    const double maxOutputVoltageMv = static_cast<double>(maxOutputVoltageMillivolts_.load());
+    const double clampedMv = std::clamp(compensatedMv, -maxOutputVoltageMv, maxOutputVoltageMv);
     if (coastRequested_.load()) {
         motors.writeVoltage(0);
     } else {
