@@ -40,6 +40,7 @@
 #include "lightspeed/odom/odometry_fusion.hpp"
 #include "lightspeed/odom/tracking_wheel_source.hpp"
 #include "lightspeed/odom/types.hpp"
+#include "lightspeed/subsystem/lift.hpp"
 #include "lightspeed/telemetry/dashboard.hpp"
 #include "lightspeed/telemetry/sd_logger.hpp"
 #include "lightspeed/telemetry/serial_link.hpp"
@@ -47,6 +48,7 @@
 #include "pros/adi.hpp"
 #include "pros/misc.hpp"
 #include "pros/rtos.hpp"
+#include "pros/screen.hpp"
 
 namespace {
 
@@ -60,10 +62,10 @@ std::optional<lightspeed::hal::MotorGroup> gLeftDrive;
 std::optional<lightspeed::hal::MotorGroup> gRightDrive;
 std::optional<lightspeed::hal::MotorGroup> gWinchLeft;
 std::optional<lightspeed::hal::MotorGroup> gWinchRight;
+std::optional<lightspeed::subsystem::Lift> gLift;
 std::optional<lightspeed::hal::MotorGroup> gIntake;
 std::optional<pros::adi::DigitalOut> gClawPneumatic;
 std::optional<pros::adi::DigitalOut> gHingePneumatic;
-std::optional<pros::adi::DigitalIn> gLiftMinimumLimitSwitch;
 std::optional<pros::adi::DigitalOut> gCalibratedIndicator;
 std::optional<pros::adi::DigitalOut> gCalibrationIndicator;
 bool gClawPneumaticExtended = false;
@@ -77,11 +79,13 @@ std::optional<lightspeed::control::DrivetrainVelocityController> gDrivetrain;
 
 std::optional<lightspeed::hal::Imu> gPrimaryImu;
 std::optional<lightspeed::hal::Imu> gSecondaryImu;
-std::optional<lightspeed::hal::RotationSensor> gOdometryPodRotation;
+std::optional<lightspeed::hal::RotationSensor> gForwardPodRotation;
+std::optional<lightspeed::hal::RotationSensor> gSidewaysPodRotation;
 std::optional<lightspeed::odom::IMESource> gLeftIme;
 std::optional<lightspeed::odom::IMESource> gRightIme;
 std::optional<lightspeed::odom::IMUSource> gImuSource;
-std::optional<lightspeed::odom::TrackingWheelSource> gOdometryPod;
+std::optional<lightspeed::odom::TrackingWheelSource> gForwardPod;
+std::optional<lightspeed::odom::TrackingWheelSource> gSidewaysPod;
 std::optional<lightspeed::odom::OdometryFusion> gOdometry;
 
 std::optional<lightspeed::motion::TurnToHeading> gTurnToHeading;
@@ -94,7 +98,6 @@ std::optional<lightspeed::driver::InputProfile> gInputProfile;
 std::optional<lightspeed::driver::AccelLimitResolver> gAccelLimitResolver;
 std::optional<lightspeed::control::SlewRateLimiter> gLeftAccelSlew;
 std::optional<lightspeed::control::SlewRateLimiter> gRightAccelSlew;
-std::atomic<bool> gLimpModeEnabled{false};
 
 lightspeed::auton::RoutineRegistry gRoutineRegistry;
 std::optional<lightspeed::auton::SelectorGui> gSelectorGui;
@@ -111,9 +114,8 @@ constexpr std::uint32_t kStatusIntervalMs = 1000;  // periodic heartbeat, ~1Hz
 constexpr std::uint32_t kWinchNoLoadConfirmMs = 200;
 constexpr double kWinchNoLoadCurrentMilliAmps = 500.0;
 constexpr double kWinchPositionToleranceDegrees = 1.0;
-constexpr double kHingeAutoExtendLiftDegrees = 250.0;
 constexpr std::int32_t kWinchVoltage = 12000;
-constexpr double kWinchLoweringVoltageScaleBelowHingeThreshold = 0.75;  // lowering only; raising stays full speed
+constexpr double kWinchLoweringVoltageScaleBelowHingeThreshold = 0.7;
 constexpr std::int32_t kIntakeVoltage = 12000;
 constexpr double kMotionTestDistanceInches = 12.0;
 constexpr std::int32_t kCloseAllianceDriveVoltageLimitMillivolts = 8000;
@@ -301,35 +303,28 @@ void turnToHeadingTest(lightspeed::auton::AutonomousContext& ctx, const lightspe
 void turnToPointTest(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
 	constexpr double kPi = 3.14159265358979323846;
 	const double headingRadians = start.headingDegrees * kPi / 180.0;
-	const double targetX = start.xInches + std::sin(headingRadians) * 12.0 + std::cos(headingRadians) * 12.0;
-	const double targetY = start.yInches + std::cos(headingRadians) * 12.0 - std::sin(headingRadians) * 12.0;
-	ctx.driveToPoint.turnToPoint(targetX, targetY);
-}
+	const double forwardX = std::sin(headingRadians) * kMotionTestSegmentInches;
+	const double forwardY = std::cos(headingRadians) * kMotionTestSegmentInches;
+	const double rightX = std::cos(headingRadians) * kMotionTestSegmentInches;
+	const double rightY = -std::sin(headingRadians) * kMotionTestSegmentInches;
 
-void driveToPointTest(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
-	constexpr double kPi = 3.14159265358979323846;
-	const double headingRadians = start.headingDegrees * kPi / 180.0;
-	const double targetX = start.xInches + std::sin(headingRadians) * 12.0 + std::cos(headingRadians) * 6.0;
-	const double targetY = start.yInches + std::cos(headingRadians) * 12.0 - std::sin(headingRadians) * 6.0;
-	ctx.driveToPoint.driveToPoint(targetX, targetY);
-}
+	const double forwardTargetX = start.xInches + forwardX;
+	const double forwardTargetY = start.yInches + forwardY;
+	const double sideTargetX = forwardTargetX + rightX;
+	const double sideTargetY = forwardTargetY + rightY;
+	const double finalTargetX = sideTargetX + rightX;
+	const double finalTargetY = sideTargetY + rightY;
+	const double sideHeading = start.headingDegrees + 90.0;
 
-void moveToPoseTest(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
-	constexpr double kPi = 3.14159265358979323846;
-	const double headingRadians = start.headingDegrees * kPi / 180.0;
-	const double targetX = start.xInches + std::sin(headingRadians) * 12.0;
-	const double targetY = start.yInches + std::cos(headingRadians) * 12.0;
-	ctx.moveToPose.run(targetX, targetY, start.headingDegrees + 90.0);
-}
+	ctx.driveStraightDistance.run(kMotionTestSegmentInches);
+	ctx.turnToHeading.run(sideHeading);
+	ctx.driveToPoint.driveToPoint(sideTargetX, sideTargetY);
+	ctx.moveToPose.run(finalTargetX, finalTargetY, sideHeading);
 
-void purePursuitTest(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
-	constexpr double kPi = 3.14159265358979323846;
-	const double headingRadians = start.headingDegrees * kPi / 180.0;
-	const double forwardX = std::sin(headingRadians) * kMotionTestDistanceInches;
-	const double forwardY = std::cos(headingRadians) * kMotionTestDistanceInches;
-	const double rightX = std::cos(headingRadians) * 6.0;
-	const double rightY = -std::sin(headingRadians) * 6.0;
-	const std::vector<lightspeed::motion::Waypoint> path{
+	const std::vector<lightspeed::motion::Waypoint> returnPath{
+	    {finalTargetX, finalTargetY},
+	    {sideTargetX, sideTargetY},
+	    {forwardTargetX, forwardTargetY},
 	    {start.xInches, start.yInches},
 	    {start.xInches + forwardX, start.yInches + forwardY},
 	    {start.xInches + forwardX + rightX, start.yInches + forwardY + rightY},
@@ -602,13 +597,13 @@ void initialize() {
 	gIntake.emplace(hal::config::kIntakeGroup);
 	gClawPneumatic.emplace(hal::config::adi_port::kClawPneumatic);
 	gHingePneumatic.emplace(hal::config::adi_port::kHingePneumatic);
-	gLiftMinimumLimitSwitch.emplace(hal::config::adi_port::kLiftMinimumLimitSwitch);
 	gCalibratedIndicator.emplace(hal::config::adi_port::kCalibratedIndicator);
 	gCalibrationIndicator.emplace(hal::config::adi_port::kCalibrationIndicator);
 	gWinchLeft->setBrakeMode(pros::E_MOTOR_BRAKE_HOLD);
 	gWinchRight->setBrakeMode(pros::E_MOTOR_BRAKE_HOLD);
 	gWinchLeftStartingPosition = gWinchLeft->getPositionRaw();
 	gWinchRightStartingPosition = gWinchRight->getPositionRaw();
+	gLift.emplace(*gWinchLeft, *gWinchRight, kWinchDrumRadiusInches);
 	gDrivetrain.emplace(*gLeftDrive, *gRightDrive, control::kDrivetrainVelocityConfig);
 
 	gPrimaryImu.emplace(hal::config::kPrimaryImu.port);
@@ -621,14 +616,16 @@ void initialize() {
 		gCalibrationIndicator->set_value(false);
 		gCalibratedIndicator->set_value(true);
 	}
-	gOdometryPodRotation.emplace(hal::config::kOdometryPodRotation.port);
+	gForwardPodRotation.emplace(hal::config::kForwardPodRotation.port);
+	gSidewaysPodRotation.emplace(hal::config::kSidewaysPodRotation.port);
 
 	gLeftIme.emplace(*gLeftDrive, odom::kDriveImeConfig);
 	gRightIme.emplace(*gRightDrive, odom::kDriveImeConfig);
 	gImuSource.emplace(*gPrimaryImu, &*gSecondaryImu);
-	gOdometryPod.emplace(*gOdometryPodRotation, odom::kCherenkovTopology.pods[0]);
+	gForwardPod.emplace(*gForwardPodRotation, odom::kCherenkovTopology.pods[0]);
+	gSidewaysPod.emplace(*gSidewaysPodRotation, odom::kCherenkovTopology.pods[1]);
 
-	std::vector<odom::TrackingWheelSource*> pods{&*gOdometryPod};
+	std::vector<odom::TrackingWheelSource*> pods{&*gForwardPod, &*gSidewaysPod};
 	gOdometry.emplace(odom::kCherenkovTopology.kinematics, *gLeftIme, *gRightIme, *gImuSource, pods);
 
 	gTurnToHeading.emplace(*gDrivetrain, *gOdometry, motion::kTurnToHeadingConfig);
@@ -644,47 +641,13 @@ void initialize() {
 
 	gRoutineRegistry.registerRoutine(auton::demo::makeDemoStraightAndTurnRoutine());
 	gRoutineRegistry.registerRoutine(auton::demo::makeDemoPursuitPathRoutine());
+	gRoutineRegistry.registerRoutine(auton::demo::makeScoreOneClose());
 	gRoutineRegistry.registerRoutine(auton::Routine{
-	    .name = "Test: Straight 12in, No Hold",
-	    .validStartLocationIndices = kMotionTestStartLocationIndices,
-	    .previewPoints = {{12.0, 12.0}, {12.0, 24.0}},
-	    .run = [](auton::AutonomousContext& ctx) { runMotionTest(ctx, "straightNoHold", driveStraightNoHold); },
-	});
-	gRoutineRegistry.registerRoutine(auton::Routine{
-	    .name = "Test: Straight 12in + Hold",
-	    .validStartLocationIndices = kMotionTestStartLocationIndices,
-	    .previewPoints = {{12.0, 12.0}, {12.0, 24.0}},
-	    .run = [](auton::AutonomousContext& ctx) { runMotionTest(ctx, "straightWithHold", driveStraightWithHold); },
-	});
-	gRoutineRegistry.registerRoutine(auton::Routine{
-	    .name = "Test: Turn +90deg",
-	    .validStartLocationIndices = kMotionTestStartLocationIndices,
-	    .previewPoints = {{12.0, 12.0}},
-	    .run = [](auton::AutonomousContext& ctx) { runMotionTest(ctx, "turnToHeading", turnToHeadingTest); },
-	});
-	gRoutineRegistry.registerRoutine(auton::Routine{
-	    .name = "Test: Turn To Point",
-	    .validStartLocationIndices = kMotionTestStartLocationIndices,
-	    .previewPoints = {{12.0, 12.0}, {24.0, 24.0}},
-	    .run = [](auton::AutonomousContext& ctx) { runMotionTest(ctx, "turnToPoint", turnToPointTest); },
-	});
-	gRoutineRegistry.registerRoutine(auton::Routine{
-	    .name = "Test: Drive To Point",
-	    .validStartLocationIndices = kMotionTestStartLocationIndices,
-	    .previewPoints = {{12.0, 12.0}, {18.0, 24.0}},
-	    .run = [](auton::AutonomousContext& ctx) { runMotionTest(ctx, "driveToPoint", driveToPointTest); },
-	});
-	gRoutineRegistry.registerRoutine(auton::Routine{
-	    .name = "Test: Move To Pose",
-	    .validStartLocationIndices = kMotionTestStartLocationIndices,
-	    .previewPoints = {{12.0, 12.0}, {12.0, 24.0}},
-	    .run = [](auton::AutonomousContext& ctx) { runMotionTest(ctx, "moveToPose", moveToPoseTest); },
-	});
-	gRoutineRegistry.registerRoutine(auton::Routine{
-	    .name = "Test: Pure Pursuit",
-	    .validStartLocationIndices = kMotionTestStartLocationIndices,
-	    .previewPoints = {{12.0, 12.0}, {12.0, 24.0}, {18.0, 24.0}},
-	    .run = [](auton::AutonomousContext& ctx) { runMotionTest(ctx, "purePursuit", purePursuitTest); },
+	    .name = "Test: Selector + Motion",
+	    .validStartLocationIndices = {},
+	    .previewPoints = {{12.0, 12.0}, {12.0, 18.0}, {18.0, 18.0}, {24.0, 18.0},
+	                      {18.0, 18.0}, {12.0, 18.0}, {12.0, 12.0}},
+	    .run = runSelectorMotionTest,
 	});
 	gRoutineRegistry.registerRoutine(auton::Routine{
 	    .name = "closeAlliance",
@@ -719,7 +682,7 @@ void initialize() {
 	// here is safe.
 	gSdLogger.emplace(telemetry::TelemetryBus::instance());
 	gSdLogger->start();
-	gDashboard.emplace(*gOdometry, *gDrivetrain, gLimpModeEnabled);
+	gDashboard.emplace(*gOdometry);
 	gDashboard->start();
 }
 
@@ -800,46 +763,32 @@ void opcontrol() {
 	gSelectorGui->stop();
 
 	pros::Controller master(pros::E_CONTROLLER_MASTER);
-	std::int32_t liftMinimumSwitchValue = gLiftMinimumLimitSwitch->get_value();
-	bool previousLiftMinimumActive = liftMinimumSwitchValue == 1;
-	bool liftMinimumSwitchStateKnown = liftMinimumSwitchValue == 0 || liftMinimumSwitchValue == 1;
-	bool liftMinimumSwitchErrorReported = false;
-
-	gLimpModeEnabled.store(false);
-	gLeftAccelSlew->reset();
-	gRightAccelSlew->reset();
-	gDrivetrain->setTargetVelocity(0.0, 0.0);
-	gDrivetrain->coast();
 
 	double previousAccelLimit = driver::kDriveAccelLimitConfig.defaultMaxRpmPerSecond;
 	std::uint32_t previousStatusTime = pros::millis();
 
-	// Seed the auto-hinge crossing detector from the lift's actual position and
-	// apply it once, so driver control starts with the hinge matching the lift
-	// (e.g. retracted if autonomous ended with the lift low).
-	bool previousLiftAboveHingeThreshold =
-	    ((gWinchLeftStartingPosition - gWinchLeft->getPositionRaw()) +
-	     (gWinchRight->getPositionRaw() - gWinchRightStartingPosition)) /
-	        2.0 >
-	    kHingeAutoExtendLiftDegrees;
-	if (previousLiftAboveHingeThreshold || gClawPneumaticExtended) {  // same claw exception as the loop
-		gHingePneumaticExtended = previousLiftAboveHingeThreshold;
-		gHingePneumatic->set_value(gHingePneumaticExtended);
-	}
-
 	while (true) {
-		if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_UP)) {
-			const bool limpModeEnabled = !gLimpModeEnabled.load();
-			gLimpModeEnabled.store(limpModeEnabled);
-			gLeftAccelSlew->reset();
-			gRightAccelSlew->reset();
-			if (limpModeEnabled) {
-				gDrivetrain->setTargetVelocity(0.0, 0.0);
-				gDrivetrain->coast();
-			}
-			std::printf("[opcontrol] limp mode %s\n", limpModeEnabled ? "enabled" : "disabled");
-		}
 
+		//Automatic Time-call Implementation
+		std::uint32_t elapsed = (pros::millis() - startTime) / 1000;
+		int remainingTime = 105 - elapsed;
+
+		if (remainingTime % 30 == 0)
+		{
+			master.rumble(".");
+		}
+		else if (remainingTime <= 20 && remainingTime % 5 == 0)
+		{
+			master.rumble("-");
+		}
+		else if (remainingTime == 0)
+		{
+			master.rumble("-.-");
+		}
+		
+		pros::screen::print(pros::E_TEXT_MEDIUM, 6, "Time Left: %d:%02d ", (remainingTime / 60), (remainingTime % 60));
+
+		//Real Stuff
 		if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_Y)) {
 			gClawPneumaticExtended = !gClawPneumaticExtended;
 			gClawPneumatic->set_value(gClawPneumaticExtended);
@@ -863,38 +812,24 @@ void opcontrol() {
 		    ((gWinchLeftStartingPosition - gWinchLeft->getPositionRaw()) +
 		     (gWinchRight->getPositionRaw() - gWinchRightStartingPosition)) /
 		    2.0;
-		// Auto hinge acts only when the lift CROSSES the threshold, so the
-		// manual toggle (RIGHT) sticks until the next crossing instead of being
-		// overwritten every loop.
-		// Exception: going DOWN through the threshold leaves the hinge out while
-		// the claw pneumatic is retracted (false); it only retracts the hinge
-		// when the claw pneumatic is extended (true).
-		const bool liftAboveHingeThreshold = liftRaisedDegrees > kHingeAutoExtendLiftDegrees;
-		if (liftAboveHingeThreshold != previousLiftAboveHingeThreshold) {
-			const bool keepHingeOut = !liftAboveHingeThreshold && !gClawPneumaticExtended;
-			if (!keepHingeOut) {
-				gHingePneumaticExtended = liftAboveHingeThreshold;
-				gHingePneumatic->set_value(gHingePneumaticExtended);
-			}
-			previousLiftAboveHingeThreshold = liftAboveHingeThreshold;
-		}
-		if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_RIGHT)) {
-			gHingePneumaticExtended = !gHingePneumaticExtended;
+		const bool shouldExtendHinge = liftRaisedDegrees > kHingeAutoExtendLiftDegrees;
+		if (gHingePneumaticExtended != shouldExtendHinge) {
+			gHingePneumaticExtended = shouldExtendHinge;
 			gHingePneumatic->set_value(gHingePneumaticExtended);
 		}
 
 		// -- Input profiling --
 		const driver::JoystickInput rawInput{
-		    .leftY = normalizeStick(master.get_analog(ANALOG_LEFT_Y)),
+		    .leftY = -normalizeStick(master.get_analog(ANALOG_LEFT_Y)),
 		    .leftX = normalizeStick(master.get_analog(ANALOG_LEFT_X)),
 		    .rightY = normalizeStick(master.get_analog(ANALOG_RIGHT_Y)),
-		    .rightX = normalizeStick(master.get_analog(ANALOG_RIGHT_X)),
+		    .rightX = -normalizeStick(master.get_analog(ANALOG_RIGHT_X)),
 		};
 		const driver::JoystickInput profiledInput{
-		    .leftY = gInputProfile->apply(rawInput.leftY),
-		    .leftX = gInputProfile->apply(rawInput.leftX),
-		    .rightY = gInputProfile->apply(rawInput.rightY),
-		    .rightX = gInputProfile->apply(rawInput.rightX),
+		    .leftY = gInputProfile->apply(rawInput.rightX),
+		    .leftX = gInputProfile->apply(rawInput.rightY),
+		    .rightY = gInputProfile->apply(rawInput.leftX),
+		    .rightX = gInputProfile->apply(rawInput.leftY),
 		};
 
 		// -- Drive-mode transform --
@@ -908,11 +843,7 @@ void opcontrol() {
 		gRightAccelSlew->setMaxRate(accelLimit);
 		double leftSlewedRpm = 0.0;
 		double rightSlewedRpm = 0.0;
-		if (gLimpModeEnabled.load()) {
-			gLeftAccelSlew->reset();
-			gRightAccelSlew->reset();
-			gDrivetrain->coast();
-		} else if (leftTargetRpm == 0.0 && rightTargetRpm == 0.0) {
+		if (leftTargetRpm == 0.0 && rightTargetRpm == 0.0) {
 			gLeftAccelSlew->reset();
 			gRightAccelSlew->reset();
 			gDrivetrain->coast();
@@ -957,12 +888,8 @@ void opcontrol() {
 		               gWinchLeftStartingPosition - kWinchPositionToleranceDegrees &&
 		           gWinchRight->getPositionRaw() >
 		               gWinchRightStartingPosition + kWinchPositionToleranceDegrees) {
-			const std::int32_t loweringVoltage =
-			    liftRaisedDegrees <= kHingeAutoExtendLiftDegrees
-			        ? static_cast<std::int32_t>(kWinchVoltage * kWinchLoweringVoltageScaleBelowHingeThreshold)
-			        : kWinchVoltage;
-			gWinchLeft->writeVoltage(loweringVoltage);
-			gWinchRight->writeVoltage(-loweringVoltage);
+			gWinchLeft->writeVoltage(kWinchVoltage);
+			gWinchRight->writeVoltage(-kWinchVoltage);
 		} else {
 			gWinchLeft->writeVoltage(0);
 			gWinchRight->writeVoltage(0);
