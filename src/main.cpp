@@ -587,7 +587,12 @@ constexpr const char* kDefaultRoutineName = "closeAlliance";
 
 }  // namespace
 
+//Auto Time-Call
+int matchTimeMs = 105000;
+uint32_t startTime = pros::millis();
+
 void initialize() {
+
 	using namespace lightspeed;
 
 	gLeftDrive.emplace(hal::config::kLeftDriveGroup);
@@ -785,8 +790,6 @@ void opcontrol() {
 		{
 			master.rumble("-.-");
 		}
-		
-		pros::screen::print(pros::E_TEXT_MEDIUM, 6, "Time Left: %d:%02d ", (remainingTime / 60), (remainingTime % 60));
 
 		//Real Stuff
 		if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_Y)) {
