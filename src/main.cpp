@@ -282,56 +282,6 @@ void printDriveGearingCheck(lightspeed::auton::AutonomousContext& ctx, const lig
 	}
 }
 
-void driveStraightNoHold(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
-	const double leftStartDeg = gLeftDrive->getPositionRaw();
-	const double rightStartDeg = gRightDrive->getPositionRaw();
-	ctx.driveStraightDistance.run(kMotionTestDistanceInches, false);
-	printDriveGearingCheck(ctx, start, leftStartDeg, rightStartDeg);
-}
-
-void driveStraightWithHold(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
-	const double leftStartDeg = gLeftDrive->getPositionRaw();
-	const double rightStartDeg = gRightDrive->getPositionRaw();
-	ctx.driveStraightDistance.run(kMotionTestDistanceInches);
-	printDriveGearingCheck(ctx, start, leftStartDeg, rightStartDeg);
-}
-
-void turnToHeadingTest(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
-	ctx.turnToHeading.run(start.headingDegrees + 90.0);
-}
-
-void turnToPointTest(lightspeed::auton::AutonomousContext& ctx, const lightspeed::odom::Pose& start) {
-	constexpr double kPi = 3.14159265358979323846;
-	const double headingRadians = start.headingDegrees * kPi / 180.0;
-	const double forwardX = std::sin(headingRadians) * kMotionTestSegmentInches;
-	const double forwardY = std::cos(headingRadians) * kMotionTestSegmentInches;
-	const double rightX = std::cos(headingRadians) * kMotionTestSegmentInches;
-	const double rightY = -std::sin(headingRadians) * kMotionTestSegmentInches;
-
-	const double forwardTargetX = start.xInches + forwardX;
-	const double forwardTargetY = start.yInches + forwardY;
-	const double sideTargetX = forwardTargetX + rightX;
-	const double sideTargetY = forwardTargetY + rightY;
-	const double finalTargetX = sideTargetX + rightX;
-	const double finalTargetY = sideTargetY + rightY;
-	const double sideHeading = start.headingDegrees + 90.0;
-
-	ctx.driveStraightDistance.run(kMotionTestSegmentInches);
-	ctx.turnToHeading.run(sideHeading);
-	ctx.driveToPoint.driveToPoint(sideTargetX, sideTargetY);
-	ctx.moveToPose.run(finalTargetX, finalTargetY, sideHeading);
-
-	const std::vector<lightspeed::motion::Waypoint> returnPath{
-	    {finalTargetX, finalTargetY},
-	    {sideTargetX, sideTargetY},
-	    {forwardTargetX, forwardTargetY},
-	    {start.xInches, start.yInches},
-	    {start.xInches + forwardX, start.yInches + forwardY},
-	    {start.xInches + forwardX + rightX, start.yInches + forwardY + rightY},
-	};
-	ctx.purePursuit.follow(path);
-}
-
 // Blocks until both winch motors are within tolerance of the lift target, or
 // the timeout elapses. Returns true if the lift reached its target.
 bool waitForLiftRaisedDegrees(double raisedDegrees, std::uint32_t timeoutMs,
