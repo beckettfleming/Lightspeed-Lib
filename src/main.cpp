@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "lightspeed/auton/auton_constants.hpp"
@@ -112,7 +113,7 @@ constexpr double kWinchNoLoadCurrentMilliAmps = 500.0;
 constexpr double kWinchPositionToleranceDegrees = 1.0;
 constexpr double kHingeAutoExtendLiftDegrees = 250.0;
 constexpr std::int32_t kWinchVoltage = 12000;
-constexpr double kWinchLoweringVoltageScaleBelowHingeThreshold = 0.7;
+constexpr double kWinchLoweringVoltageScaleBelowHingeThreshold = 0.75;  // lowering only; raising stays full speed
 constexpr std::int32_t kIntakeVoltage = 12000;
 constexpr double kMotionTestDistanceInches = 12.0;
 constexpr std::int32_t kCloseAllianceDriveVoltageLimitMillivolts = 8000;
@@ -176,9 +177,10 @@ constexpr double kCloseAllianceSecondBackInches = 19.625;
 constexpr double kCloseAllianceSecondLeftInches = 9.0;
 // After the second leg: turn to start heading + this (clockwise-positive),
 // and raise the lift this much further on top of kAutonomousLiftRaiseDegrees.
-// 41 not 40: the turn reliably settles ~1deg short (219.0-219.3 vs 220 over
-// several runs, inside its 1deg window), leaving the aim at pair 1 incomplete.
-constexpr double kCloseAllianceTurnRelativeDegrees = 41.0;
+// Was 40, then 41 (the turn settles ~1deg short inside its 1deg window), then
+// 43: the back-up into pair 1 needed ~2deg more clockwise (2026-11-21), then
+// 41.5: ~1.5deg back counterclockwise (2026-11-21).
+constexpr double kCloseAllianceTurnRelativeDegrees = 41.5;
 constexpr double kCloseAllianceSecondLiftRaiseDegrees = 170.0;
 // After the turn: drive straight backward this far.
 constexpr double kCloseAllianceFinalReverseInches = 17.75;
@@ -208,41 +210,18 @@ constexpr double kRobotContactBehindCenterInches = 2.375;
 constexpr double kGoalRadiusInches = 6.0;
 constexpr double kGoalContactDistanceInches = kRobotContactBehindCenterInches + kGoalRadiusInches;
 constexpr double kPairGoalTimeoutSeconds = 3.0;
-// Field trim for each pair's goal approach (2026-11-19: pair 1 needed to back
-// in further and sit a couple inches more to the right). "Right" = the
-// robot's right while it backs in (facing away from the goal). Negative
-// values go the other way. Pair 2 comes at the goal from a different side,
-// so it gets its own trim. TODO: tune pair 2.
+// Field trim for the pair's goal approach (2026-11-19: it needed to back in
+// further and sit a couple inches more to the right). "Right" = the robot's
+// right while it backs in (facing away from the goal). Negative values go the
+// other way.
 constexpr double kPairGoalExtraBackInches = 1.5;
 constexpr double kPairGoalShiftRightInches = 2.0;
-constexpr double kPair2GoalExtraBackInches = 3.0;  // 1.5 stopped short (2026-11-19)
-constexpr double kPair2GoalShiftRightInches = 0.0;
-// After scoring pair 1, drive forward this far off the goal before heading to
-// pair 2, so the turn doesn't drag the claw/lift across the scored pair.
-constexpr double kPairGoalPullOffInches = 6.0;
-// Route to pair 2: reverse from the pull-off spot to this staging point first,
-// then straight to the pickup. Reversing diagonally from the pull-off spot
-// swung the robot's back straight into the goal (2026-11-19: hit it after
-// ~4in). Staging = level with the pull-off spot (start-frame "back" ~23 ->
-// field y ~34, well clear of the goal) and level with the pickup ("left"), so
-// the last leg comes straight down onto the pair. TODO: confirm on the field
-// with the driver-control pose readout.
-constexpr double kPair2StagingBackInches = 23.0;
-// Pickup trim. Was -6 for the old diagonal approach; the staging route comes
-// in from a different direction, so "right" means something else now. Reset
-// to 0 -- re-tune once the route is right.
-constexpr double kPair2PickupShiftRightInches = 0.0;
 // After the pin's curved path settles, push back this much more to seat onto
 // the goal (the path stops at the edge of its tolerance, short of seated).
 // Overshoot guard off: pressing into the goal is the point. Was 0.75 / 0.5s:
 // still not seated far enough to score (2026-11-19).
 constexpr double kGoalSeatPushInches = 1.5;
 constexpr double kGoalSeatPushTimeoutSeconds = 0.75;
-// Second pair pickup: tracking-center stop 24in left of the goal, measured in
-// the same start-relative back/left frame as the goal coordinates.
-constexpr bool kSecondPairPositionSet = true;
-constexpr double kSecondPairBackInches = kCloseAllianceGoalBackInches;
-constexpr double kSecondPairLeftInches = kCloseAllianceGoalLeftInches + 24.0;
 const std::vector<std::size_t> kMotionTestStartLocationIndices{0, 1};
 
 double normalizeStick(std::int32_t rawAnalog) {
@@ -375,7 +354,14 @@ bool waitForLiftRaisedDegrees(double raisedDegrees, std::uint32_t timeoutMs,
 	return false;
 }
 
-void runCloseAlliance(lightspeed::auton::AutonomousContext& ctx) {
+// Skills extension: after scoring pair 1, turn this far from the heading the
+// robot ended on (negative = counterclockwise) and drive forward this far.
+constexpr double kSkillsFinalTurnRelativeDegrees = -30.0;
+constexpr double kSkillsFinalDriveInches = 24.0;
+
+// pinOnly = true stops after the toggle + first pin (claw released on the goal).
+// skills = true adds the skills drive-off after pair 1 is scored.
+void runCloseAllianceRoutine(lightspeed::auton::AutonomousContext& ctx, bool pinOnly, bool skills = false) {
 	constexpr double kPi = 3.14159265358979323846;
 	const lightspeed::odom::Pose start = ctx.odometry.getPose();
 
@@ -465,6 +451,10 @@ void runCloseAlliance(lightspeed::auton::AutonomousContext& ctx) {
 	// first so driving away doesn't drag it off. The second lift raise starts
 	// with the drive and keeps going through the turn below. --
 	pros::delay(kCloseAllianceClawReleaseMs);
+	if (pinOnly) {
+		std::printf("[closeAlliance] pin-only routine: done after the first pin\n");
+		return;
+	}
 	const double secondLiftDegrees = kAutonomousLiftRaiseDegrees + kCloseAllianceSecondLiftRaiseDegrees;
 	const bool secondLiftCommanded = commandLiftRaisedByEncoderDegrees(secondLiftDegrees);
 	const lightspeed::motion::Waypoint secondTarget =
@@ -555,28 +545,26 @@ void runCloseAlliance(lightspeed::auton::AutonomousContext& ctx) {
 		setClaw(true);
 		pros::delay(kCloseAllianceClawReleaseMs);
 		moveLiftAndWait(kPairClearLiftDegrees, step);
-	};
+	}; 
 
 	// -- Pair 1: the robot is already at its pickup position. --
 	pickUpPair("pair1 pickup");
 	backIntoGoal(kPairGoalExtraBackInches, kPairGoalShiftRightInches, "pair1 to goal");
 	scorePair("pair1 score");
 
-	// -- Pair 2 --
-	if (!kSecondPairPositionSet) {
-		std::printf("[closeAlliance] second pair position not set (kSecondPairPositionSet) -- stopping after pair 1\n");
+	if (!skills) {
 		return;
 	}
-	// Drive forward off the goal (the robot's back is on it), then turn so the
-	// BACK -- where the claw is -- faces the pickup point and reverse to it.
-	// (Driving forward all the way would arrive with the claw facing away.)
-	ctx.driveStraightDistance.run(kPairGoalPullOffInches);
-	reverseToPoint(toField(kPair2StagingBackInches, kSecondPairLeftInches), 0.0, 0.0, 0.0, "pair2 to staging");
-	reverseToPoint(toField(kSecondPairBackInches, kSecondPairLeftInches), 0.0, kPair2PickupShiftRightInches, 0.0,
-	               "pair2 to pickup");
-	pickUpPair("pair2 pickup");
-	backIntoGoal(kPair2GoalExtraBackInches, kPair2GoalShiftRightInches, "pair2 to goal");
-	scorePair("pair2 score");
+
+	// -- Skills: turn relative to where pair 1 left the robot, then drive. --
+	const lightspeed::odom::Pose pairEnd = ctx.odometry.getPose();
+	const double skillsHeading = std::fmod(pairEnd.headingDegrees + kSkillsFinalTurnRelativeDegrees + 720.0, 360.0);
+	ctx.turnToHeading.run(skillsHeading);
+	ctx.driveStraightDistance.run(kSkillsFinalDriveInches);
+	const lightspeed::odom::Pose skillsEnd = ctx.odometry.getPose();
+	std::printf("[closeAlliance] skills drive from=(%.2f, %.2f, %.1fdeg) heading target=%.1fdeg reached=(%.2f, %.2f, %.1fdeg)\n",
+	            pairEnd.xInches, pairEnd.yInches, pairEnd.headingDegrees, skillsHeading, skillsEnd.xInches,
+	            skillsEnd.yInches, skillsEnd.headingDegrees);
 }
 
 }  // namespace
@@ -584,6 +572,26 @@ void runCloseAlliance(lightspeed::auton::AutonomousContext& ctx) {
 // Builds every shared object above (IMU calibration blocks ~2-3s here),
 // registers the demo routines, and starts the GUI selector so a driver can
 // pick a start location and routine any time before the match.
+namespace {
+
+void runCloseAlliance(lightspeed::auton::AutonomousContext& ctx) {
+	runCloseAllianceRoutine(ctx, false);
+}
+
+void runCloseAlliancePinOnly(lightspeed::auton::AutonomousContext& ctx) {
+	runCloseAllianceRoutine(ctx, true);
+}
+
+void runCloseAllianceSkills(lightspeed::auton::AutonomousContext& ctx) {
+	runCloseAllianceRoutine(ctx, false, true);
+}
+
+// Runs when nothing was picked on the selector (e.g. no time to select, or
+// testing without a competition switch). Must match a registered routine name.
+constexpr const char* kDefaultRoutineName = "closeAlliance";
+
+}  // namespace
+
 void initialize() {
 	using namespace lightspeed;
 
@@ -684,6 +692,18 @@ void initialize() {
 	    .previewPoints = {{0.0, 11.375}, {0.0, 9.375}, {0.0, 10.875}, {0.0, 8.875}, {18.0, 21.375}, {9.0, 31.0}},
 	    .run = runCloseAlliance,
 	});
+	gRoutineRegistry.registerRoutine(auton::Routine{
+	    .name = "closeAlliance: toggle + pin",
+	    .validStartLocationIndices = {auton::kCloseAllianceStartLocationIndex},
+	    .previewPoints = {{0.0, 11.375}, {0.0, 9.375}, {0.0, 10.875}, {0.0, 8.875}, {18.0, 21.375}},
+	    .run = runCloseAlliancePinOnly,
+	});
+	gRoutineRegistry.registerRoutine(auton::Routine{
+	    .name = "skills",
+	    .validStartLocationIndices = {auton::kCloseAllianceStartLocationIndex},
+	    .previewPoints = {{0.0, 11.375}, {0.0, 9.375}, {0.0, 10.875}, {0.0, 8.875}, {18.0, 21.375}, {9.0, 31.0}},
+	    .run = runCloseAllianceSkills,
+	});
 
 	gSelectorGui.emplace(*gOdometry, gRoutineRegistry);
 
@@ -719,9 +739,26 @@ void autonomous() {
 	bool usedFallback = false;
 	const auton::Routine* routine = gSelectorGui->getRoutineForAutonomous(&usedFallback);
 	if (routine == nullptr) {
-		telemetry::TelemetryBus::instance().record("auton.routineName", "none");
-		std::printf("[autonomous] no routine confirmed or previewed via the GUI selector -- nothing to run\n");
-		return;
+		// Nothing picked on the selector: default to Close Alliance from the
+		// Close Alliance start, so a forgotten selection still scores. (The
+		// routine works relative to wherever it starts; setting the pose just
+		// keeps logs/dashboard coordinates consistent.)
+		for (const auton::Routine& candidate : gRoutineRegistry.getAll()) {
+			if (std::string_view(candidate.name) == kDefaultRoutineName) {
+				routine = &candidate;
+				break;
+			}
+		}
+		if (routine == nullptr) {
+			telemetry::TelemetryBus::instance().record("auton.routineName", "none");
+			std::printf("[autonomous] no routine selected and default '%s' not found -- nothing to run\n",
+			            kDefaultRoutineName);
+			return;
+		}
+		gOdometry->setPose(auton::kStartLocations[auton::kCloseAllianceStartLocationIndex].pose);
+		usedFallback = true;
+		std::printf("[autonomous] WARNING: no routine selected -- running default '%s' from the Close Alliance start\n",
+		            kDefaultRoutineName);
 	}
 
 	telemetry::TelemetryBus::instance().record("auton.routineName", routine->name);
@@ -777,6 +814,19 @@ void opcontrol() {
 	double previousAccelLimit = driver::kDriveAccelLimitConfig.defaultMaxRpmPerSecond;
 	std::uint32_t previousStatusTime = pros::millis();
 
+	// Seed the auto-hinge crossing detector from the lift's actual position and
+	// apply it once, so driver control starts with the hinge matching the lift
+	// (e.g. retracted if autonomous ended with the lift low).
+	bool previousLiftAboveHingeThreshold =
+	    ((gWinchLeftStartingPosition - gWinchLeft->getPositionRaw()) +
+	     (gWinchRight->getPositionRaw() - gWinchRightStartingPosition)) /
+	        2.0 >
+	    kHingeAutoExtendLiftDegrees;
+	if (previousLiftAboveHingeThreshold || gClawPneumaticExtended) {  // same claw exception as the loop
+		gHingePneumaticExtended = previousLiftAboveHingeThreshold;
+		gHingePneumatic->set_value(gHingePneumaticExtended);
+	}
+
 	while (true) {
 		if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_UP)) {
 			const bool limpModeEnabled = !gLimpModeEnabled.load();
@@ -813,9 +863,23 @@ void opcontrol() {
 		    ((gWinchLeftStartingPosition - gWinchLeft->getPositionRaw()) +
 		     (gWinchRight->getPositionRaw() - gWinchRightStartingPosition)) /
 		    2.0;
-		const bool shouldExtendHinge = liftRaisedDegrees > kHingeAutoExtendLiftDegrees;
-		if (gHingePneumaticExtended != shouldExtendHinge) {
-			gHingePneumaticExtended = shouldExtendHinge;
+		// Auto hinge acts only when the lift CROSSES the threshold, so the
+		// manual toggle (RIGHT) sticks until the next crossing instead of being
+		// overwritten every loop.
+		// Exception: going DOWN through the threshold leaves the hinge out while
+		// the claw pneumatic is retracted (false); it only retracts the hinge
+		// when the claw pneumatic is extended (true).
+		const bool liftAboveHingeThreshold = liftRaisedDegrees > kHingeAutoExtendLiftDegrees;
+		if (liftAboveHingeThreshold != previousLiftAboveHingeThreshold) {
+			const bool keepHingeOut = !liftAboveHingeThreshold && !gClawPneumaticExtended;
+			if (!keepHingeOut) {
+				gHingePneumaticExtended = liftAboveHingeThreshold;
+				gHingePneumatic->set_value(gHingePneumaticExtended);
+			}
+			previousLiftAboveHingeThreshold = liftAboveHingeThreshold;
+		}
+		if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_RIGHT)) {
+			gHingePneumaticExtended = !gHingePneumaticExtended;
 			gHingePneumatic->set_value(gHingePneumaticExtended);
 		}
 

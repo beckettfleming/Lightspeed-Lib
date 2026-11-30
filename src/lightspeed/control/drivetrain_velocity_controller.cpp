@@ -126,15 +126,17 @@ void DrivetrainVelocityController::updateSide(hal::MotorGroup& motors, PIDFContr
     telemetryBus.record(isLeftSide ? "drivetrain.left.connectedMotors" : "drivetrain.right.connectedMotors",
                          static_cast<std::int32_t>(connectedMotors));
 
-    // Fail-safe. `stalled`/`overTemperature` always stop -- driving through
-    // either is actively harmful whether it's one motor or all of them.
-    // `disconnected` only stops the side once EVERY motor is gone, since
-    // getHealth() collapses "1 of 2 down" and "2 of 2 down" into one status
-    // and a partially drivable side should keep driving. Zeroing also resets
-    // the PIDF integrator and slew limiter so output ramps cleanly from zero
-    // once health recovers, rather than resuming from stale state.
-    const bool mustStop = health == hal::HealthStatus::stalled || health == hal::HealthStatus::overTemperature ||
-                           (health == hal::HealthStatus::disconnected && connectedMotors == 0);
+    // Competition policy: neither `stalled` nor `overTemperature` cuts the
+    // drive. Stalling is normal in a pushing match, and cutting power then
+    // loses the push outright; and the V5 motors already protect themselves by
+    // current-limiting as they heat up, so a hot drive degrades instead of
+    // dying. Both are still recorded as health telemetry above. Only a side
+    // with EVERY motor disconnected stops (getHealth() collapses "1 of 2 down"
+    // and "2 of 2 down" into one status, and a partially drivable side should
+    // keep driving). Zeroing also resets the PIDF integrator and slew limiter
+    // so output ramps cleanly from zero once a motor reconnects, rather than
+    // resuming from stale state.
+    const bool mustStop = health == hal::HealthStatus::disconnected && connectedMotors == 0;
     if (mustStop) {
         pidf.reset();
         slew.reset(0.0);
